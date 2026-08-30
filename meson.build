@@ -154,6 +154,7 @@ md_module = py.extension_module(
     '-Wl,-rpath,$ORIGIN'
   ],
   install: true,
+  build_rpath: lib_dir,
   install_rpath: '$ORIGIN',
   subdir: 'vnpy_ctp/api'
 )
@@ -171,6 +172,7 @@ td_module = py.extension_module(
     '-Wl,-rpath,$ORIGIN'
   ],
   install: true,
+  build_rpath: lib_dir,
   install_rpath: '$ORIGIN',
   subdir: 'vnpy_ctp/api'
 )
