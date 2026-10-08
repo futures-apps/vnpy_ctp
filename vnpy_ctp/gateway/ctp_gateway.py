@@ -1,4 +1,5 @@
 import sys
+import re
 from datetime import datetime
 from time import sleep
 from pathlib import Path
@@ -130,6 +131,25 @@ CHINA_TZ = ZoneInfo("Asia/Shanghai")       # 中国时区
 
 # 合约数据全局缓存字典
 symbol_contract_map: dict[str, ContractData] = {}
+normalized_symbol_map: dict[str, str] = {}
+
+
+def normalize_czce_symbol(symbol: str, delivery_year: int | str = 0) -> str:
+    """Convert CZCE's one-digit year code, for example CF701 to CF2701."""
+    symbol = str(symbol).strip().upper()
+    match = re.fullmatch(r"([A-Z]+)(\d)(\d{2})", symbol)
+    if not match or not delivery_year:
+        return symbol
+    year = str(delivery_year).strip()
+    if len(year) != 4 or not year.isdigit():
+        return symbol
+    prefix, _, month = match.groups()
+    return f"{prefix}{year[-2:]}{month}"
+
+
+def to_ctp_symbol(symbol: str) -> str:
+    """Return the exchange-native symbol for a normalized VT symbol."""
+    return normalized_symbol_map.get(symbol, symbol)
 
 
 class CtpGateway(BaseGateway):
@@ -284,7 +304,7 @@ class CtpMdApi(MdApi):
             self.gateway.write_log("行情服务器登录成功")
 
             for symbol in self.subscribed:
-                self.subscribeMarketData(symbol)
+                self.subscribeMarketData(to_ctp_symbol(symbol))
         else:
             self.gateway.write_error("行情服务器登录失败", error)
 
@@ -322,7 +342,7 @@ class CtpMdApi(MdApi):
         dt = dt.replace(tzinfo=CHINA_TZ)
 
         tick: TickData = TickData(
-            symbol=symbol,
+            symbol=contract.symbol,
             exchange=contract.exchange,
             datetime=dt,
             name=contract.name,
@@ -340,6 +360,7 @@ class CtpMdApi(MdApi):
             ask_price_1=adjust_price(data["AskPrice1"]),
             bid_volume_1=data["BidVolume1"],
             ask_volume_1=data["AskVolume1"],
+            localtime=datetime.now(CHINA_TZ),
             gateway_name=self.gateway_name
         )
 
@@ -403,7 +424,7 @@ class CtpMdApi(MdApi):
     def subscribe(self, req: SubscribeRequest) -> None:
         """订阅行情"""
         if self.login_status:
-            self.subscribeMarketData(req.symbol)
+            self.subscribeMarketData(to_ctp_symbol(req.symbol))
         self.subscribed.add(req.symbol)
 
     def close(self) -> None:
@@ -614,7 +635,10 @@ class CtpTdApi(TdApi):
         product: Product | None = PRODUCT_CTP2VT.get(data["ProductClass"], None)
         if product:
             contract: ContractData = ContractData(
-                symbol=data["InstrumentID"],
+                symbol=normalize_czce_symbol(
+                    data["InstrumentID"],
+                    data.get("DeliveryYear", 0),
+                ) if EXCHANGE_CTP2VT.get(data["ExchangeID"]) == Exchange.CZCE else data["InstrumentID"],
                 exchange=EXCHANGE_CTP2VT[data["ExchangeID"]],
                 name=data["InstrumentName"],
                 product=product,
@@ -624,6 +648,12 @@ class CtpTdApi(TdApi):
                 max_volume=data["MaxLimitOrderVolume"],
                 gateway_name=self.gateway_name
             )
+            expire_date = str(data.get("ExpireDate", "")).strip()
+            if expire_date:
+                try:
+                    contract.expiry_date = datetime.strptime(expire_date, "%Y%m%d")
+                except ValueError:
+                    self.gateway.write_log(f"合约到期日格式无效：{data['InstrumentID']} {expire_date}")
 
             # 期权相关
             if contract.product == Product.OPTION:
@@ -642,7 +672,9 @@ class CtpTdApi(TdApi):
 
             self.gateway.on_contract(contract)
 
+            symbol_contract_map[data["InstrumentID"]] = contract
             symbol_contract_map[contract.symbol] = contract
+            normalized_symbol_map[contract.symbol] = data["InstrumentID"]
 
         if last:
             self.contract_inited = True

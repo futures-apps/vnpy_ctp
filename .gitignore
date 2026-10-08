@@ -30,9 +30,14 @@ dist/
 build/
 vnpy_ctp.egg-info/
 __pycache__/
+.ruff_cache/
 
 # Visual Studio
 .vs/
 x64/
 
 .DS_Store
+
+# test files
+tests/
+test/
